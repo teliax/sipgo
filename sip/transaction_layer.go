@@ -289,8 +289,8 @@ func (txl *TransactionLayer) serverTxCreate(req *Request, key string) (*ServerTx
 // Responses of one transaction are delivered one at a time, in the order the
 // transport read them. Handling each response on its own goroutine let a 200
 // that arrived just after a 180 reach the transaction FSM first, and the FSM
-// then dropped the 180: in WARP 60-70% of back-to-back 180s were lost this way.
-// Different transactions are still delivered concurrently.
+// then dropped the 180: under load most back-to-back 180s could be lost this
+// way. Different transactions are still delivered concurrently.
 func (txl *TransactionLayer) enqueueResponse(res *Response) {
 	key, err := ClientTxKeyMake(res)
 	if err != nil {

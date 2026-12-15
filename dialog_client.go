@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -403,13 +404,46 @@ func (s *DialogClientSession) WriteAck(ctx context.Context, ack *sip.Request) er
 	// rather than a client transaction.  This is because the UAC core
 	// handles retransmissions of the ACK, not the transaction layer.
 	retransmissionAck := ack.Clone() // We need to clone for RACE safety
+	// With a retransmit destination picker (Request.SetRetransmitDestination)
+	// every re-ACK of a retransmitted 2xx is re-picked, like a client
+	// transaction's retransmissions: attempt 1 for the first re-ACK, 2 for
+	// the next. A 2xx is retransmitted because its ACK did not arrive, so the
+	// next hop that ACK went to may be gone. Each re-ACK is a fresh copy of
+	// the ACK addressed to the pick ("" keeps the previous destination); the
+	// ACK as first sent is never modified. A pick that is not an IP literal
+	// fails the re-ACK like a write error.
+	pick := ack.RetransmitDestination()
+	var (
+		reAckMu      sync.Mutex
+		reAckAttempt int
+		reAckTo      string
+	)
 	s.inviteTx.OnRetransmission(func(r *sip.Response) {
 		// Detect retransmission
 		if r.StatusCode != 200 {
 			return
 		}
 
-		if err := s.WriteRequest(retransmissionAck); err != nil {
+		reAckMu.Lock()
+		defer reAckMu.Unlock()
+		reAck := retransmissionAck
+		if pick != nil && !sip.IsReliable(retransmissionAck.Transport()) {
+			reAckAttempt++
+			if dest := pick(reAckAttempt); dest != "" {
+				host, _, err := sip.ParseAddr(dest)
+				if err != nil || net.ParseIP(host) == nil {
+					s.endWithCause(fmt.Errorf("ACK retransmission failed: retransmit destination %q is not an ip:port", dest))
+					return
+				}
+				reAckTo = dest
+			}
+			if reAckTo != "" {
+				reAck = retransmissionAck.Clone()
+				reAck.SetDestination(reAckTo)
+			}
+		}
+
+		if err := s.WriteRequest(reAck); err != nil {
 			s.endWithCause(fmt.Errorf("ACK retransmission failed: %w", err))
 		}
 	})

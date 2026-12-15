@@ -112,7 +112,14 @@ func (req *Request) Clone() *Request {
 // each retransmission of this request by its client transaction. attempt is 1
 // for the first retransmission, 2 for the second, and so on. The function
 // must return an IP literal "ip:port" (no name resolution is done on the
-// retransmission path), or "" to keep the previous destination.
+// retransmission path), or "" to keep the previous destination. A pick that
+// is not an IP literal is not written: the transaction fails with a transport
+// error.
+//
+// Set it before the request is sent; it is read when the transaction
+// retransmits. The function runs on the transaction's timer goroutine while
+// the transaction's state lock is held, so it must return quickly and must
+// not block (no I/O, no name resolution, no waiting on the transaction).
 //
 // It applies to unreliable transports (UDP) only, where a client transaction
 // retransmits. The request itself is not modified: each retransmission is a
@@ -120,6 +127,11 @@ func (req *Request) Clone() *Request {
 // a non-2xx final response goes to the last picked destination. The CANCEL
 // and the non-2xx ACK built from this request, and Clone, carry the same
 // function.
+//
+// On the ACK of a 2xx sent with DialogClientSession.WriteAck it picks the
+// destination of each re-ACK of a retransmitted 2xx the same way (attempt 1
+// for the first re-ACK); there a pick that is not an IP literal fails the
+// re-ACK and ends the dialog, like a failed write.
 //
 // Use it when any of several next hops can take the request, so a
 // retransmission does not keep going to one that stopped answering.

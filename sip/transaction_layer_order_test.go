@@ -96,24 +96,30 @@ func TestClientTxResponsesInArrivalOrder(t *testing.T) {
 			defer tx.Terminate()
 
 			timeout := time.After(5 * time.Second)
-			select {
-			case res := <-tx.Responses():
-				if res.StatusCode == StatusRinging {
-					ringFirst.Add(1)
-				} else {
-					okFirst.Add(1)
+			var got []int
+			for len(got) < 2 {
+				select {
+				case res := <-tx.Responses():
+					got = append(got, res.StatusCode)
+				case <-timeout:
+					incomplete.Add(1)
+					return
 				}
-			case <-timeout:
-				incomplete.Add(1)
+			}
+			// The 180 first, and then the 200 too: in order, nothing lost.
+			if got[0] == StatusRinging && got[1] == StatusOK {
+				ringFirst.Add(1)
+			} else {
+				okFirst.Add(1)
 			}
 		}(i)
 	}
 	wg.Wait()
 
-	t.Logf("180 first: %d, 200 first: %d, no response: %d (of %d)",
+	t.Logf("180 then 200: %d, out of order: %d, incomplete: %d (of %d)",
 		ringFirst.Load(), okFirst.Load(), incomplete.Load(), transactions)
 	require.EqualValues(t, 0, incomplete.Load(), "transactions with no response")
-	require.EqualValues(t, transactions, ringFirst.Load(), "every transaction must see its 180 before its 200")
+	require.EqualValues(t, transactions, ringFirst.Load(), "every transaction must see its 180 and then its 200")
 
 	// Delivery workers exit once their queue is empty: none outlive the traffic.
 	require.Eventually(t, func() bool {

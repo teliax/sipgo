@@ -210,3 +210,38 @@ func TestResendRetransmitDestinationEmptyKeepsDestination(t *testing.T) {
 	readRequest(t, peers[0], INVITE, retransmitWait)
 	readRequest(t, peers[0], INVITE, retransmitWait)
 }
+
+// A pick that is not an IP literal is never written: no name resolution is
+// done on the retransmission path, so the transaction fails with a transport
+// error after the first send, and nothing more reaches the first destination.
+func TestResendNonIPRetransmitDestinationFailsTransaction(t *testing.T) {
+	peers := listenPeers(t, 1)
+	first := peers[0].LocalAddr().String()
+
+	tp := NewTransportLayer(net.DefaultResolver, NewParser(), nil)
+	txl := NewTransactionLayer(tp, WithTransactionLayerUnhandledResponseHandler(func(*Response) {}))
+	defer tp.Close()
+	defer txl.Close()
+
+	req := testInvite(t, first, "repick-non-ip")
+	req.SetDestination(first)
+	req.SetRetransmitDestination(func(int) string { return "lb.example.test:5065" })
+	tx, err := txl.Request(context.Background(), req)
+	require.NoError(t, err)
+	defer tx.Terminate()
+
+	readRequest(t, peers[0], INVITE, retransmitWait)
+	select {
+	case <-tx.Done():
+	case <-time.After(retransmitWait):
+		t.Fatal("transaction not failed by a non-IP retransmit destination")
+	}
+	require.ErrorIs(t, tx.Err(), ErrTransactionTransport)
+	require.ErrorContains(t, tx.Err(), "not an ip:port")
+
+	require.NoError(t, peers[0].SetReadDeadline(time.Now().Add(1500*time.Millisecond)))
+	buf := make([]byte, 65535)
+	if n, _, err := peers[0].ReadFrom(buf); err == nil {
+		t.Fatalf("a retransmission was written after the non-IP pick: %q", buf[:n])
+	}
+}
