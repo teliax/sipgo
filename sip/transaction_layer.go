@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,11 @@ type TransactionLayer struct {
 	serverTransactions *transactionStore[*ServerTx]
 
 	terminateOnConnClose bool
+
+	// respQueues holds, per client transaction key, the responses waiting for
+	// that key's delivery worker. A key is present while its worker runs.
+	respMu     sync.Mutex
+	respQueues map[string][]*Response
 
 	log *slog.Logger
 }
@@ -64,6 +70,7 @@ func NewTransactionLayer(tpl *TransportLayer, options ...TransactionLayerOption)
 		tpl:                tpl,
 		clientTransactions: newTransactionStore[*ClientTx](),
 		serverTransactions: newTransactionStore[*ServerTx](),
+		respQueues:         make(map[string][]*Response),
 
 		reqHandler:    defaultRequestHandler,
 		unRespHandler: defaultUnhandledRespHandler,
@@ -139,7 +146,7 @@ func (txl *TransactionLayer) handleMessage(msg Message) {
 	case *Request:
 		go txl.handleRequestBackground(msg)
 	case *Response:
-		go txl.handleResponseBackground(msg)
+		txl.enqueueResponse(msg)
 	default:
 		txl.log.Error("unsupported message, skip it")
 	}
@@ -275,28 +282,68 @@ func (txl *TransactionLayer) serverTxCreate(req *Request, key string) (*ServerTx
 	return tx, nil
 }
 
-func (txl *TransactionLayer) handleResponseBackground(res *Response) {
-	if err := txl.handleResponse(res); err != nil {
-		txl.log.Error("Client tx failed to handle response", "error", err)
+// enqueueResponse hands a response to the delivery worker of its client
+// transaction, starting one if none is running. It never blocks on the
+// transaction, so the transport reader loop keeps reading.
+//
+// Responses of one transaction are delivered one at a time, in the order the
+// transport read them. Handling each response on its own goroutine let a 200
+// that arrived just after a 180 reach the transaction FSM first, and the FSM
+// then dropped the 180: in WARP 60-70% of back-to-back 180s were lost this way.
+// Different transactions are still delivered concurrently.
+func (txl *TransactionLayer) enqueueResponse(res *Response) {
+	key, err := ClientTxKeyMake(res)
+	if err != nil {
+		txl.log.Error("Client tx failed to handle response", "error", fmt.Errorf("make key failed: %w", err))
+		return
+	}
+
+	txl.respMu.Lock()
+	if pending, running := txl.respQueues[key]; running {
+		txl.respQueues[key] = append(pending, res)
+		txl.respMu.Unlock()
+		return
+	}
+	txl.respQueues[key] = nil
+	txl.respMu.Unlock()
+
+	go txl.deliverResponses(key, res)
+}
+
+// deliverResponses delivers res and then every response queued for key behind
+// it. It exits once the queue is empty; the empty check and the removal of the
+// key happen under respMu, so a response enqueued at the same moment either is
+// taken by this worker or starts a new one, never stranded.
+func (txl *TransactionLayer) deliverResponses(key string, res *Response) {
+	for {
+		txl.handleResponse(key, res)
+
+		txl.respMu.Lock()
+		pending := txl.respQueues[key]
+		if len(pending) == 0 {
+			delete(txl.respQueues, key)
+			txl.respMu.Unlock()
+			return
+		}
+		res = pending[0]
+		pending[0] = nil
+		txl.respQueues[key] = pending[1:]
+		txl.respMu.Unlock()
 	}
 }
 
-func (txl *TransactionLayer) handleResponse(res *Response) error {
-	key, err := ClientTxKeyMake(res)
-	if err != nil {
-		return fmt.Errorf("make key failed: %w", err)
-	}
-
+func (txl *TransactionLayer) handleResponse(key string, res *Response) {
 	tx, exists := txl.getClientTx(key)
 	if !exists {
 		// RFC 3261 - 17.1.1.2.
-		// Not matched responses should be passed directly to the UA
-		txl.unRespHandler(res)
-		return nil
+		// Not matched responses should be passed directly to the UA.
+		// Each on its own goroutine, so the handler never holds up the worker.
+		go txl.unRespHandler(res)
+		return
 	}
 
+	// Receive can block while the response is passed up to the caller.
 	tx.Receive(res)
-	return nil
 }
 
 func (txl *TransactionLayer) Request(ctx context.Context, req *Request) (*ClientTx, error) {
