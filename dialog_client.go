@@ -602,6 +602,8 @@ func newCancelRequest(inviteRequest *sip.Request) *sip.Request {
 	// and reaches the wrong host. sip.newCancelRequest already does this.
 	cancelReq.SetDestination(inviteRequest.Destination())
 	cancelReq.Laddr = inviteRequest.Laddr
+	// Its retransmissions are re-picked the way the INVITE's are.
+	cancelReq.SetRetransmitDestination(inviteRequest.RetransmitDestination())
 	return cancelReq
 }
 

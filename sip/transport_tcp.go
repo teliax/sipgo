@@ -21,6 +21,7 @@ type TransportTCP struct {
 	connectionReuse bool
 	readFilter      TransportReadFilter
 	writeFilter     TransportWriteFilter
+	writeGuard      TransportWriteGuard
 
 	// ReadTimeout limits how long a TCP or TLS connection may block waiting
 	// for data. It is copied when the connection is created. A non-positive
@@ -46,6 +47,7 @@ func (t *TransportTCP) newConnection(conn net.Conn, refcount int) *TCPConnection
 		writeTimeout: t.WriteTimeout,
 		refcount:     refcount,
 		writeFilter:  t.writeFilter,
+		writeGuard:   t.writeGuard,
 	}
 }
 
@@ -267,6 +269,7 @@ type TCPConnection struct {
 	readTimeout  time.Duration
 	writeTimeout time.Duration
 	writeFilter  TransportWriteFilter
+	writeGuard   TransportWriteGuard
 
 	mu       sync.RWMutex
 	refcount int
@@ -352,6 +355,16 @@ func (c *TCPConnection) WriteMsg(msg Message) error {
 	buf.Reset()
 	msg.StringWrite(buf)
 	data := buf.Bytes()
+
+	if c.writeGuard != nil {
+		if err := c.writeGuard(TransportWriteProps{
+			Transport:  c.transport(), // "tcp" or "tls"
+			LocalAddr:  c.LocalAddr(),
+			RemoteAddr: c.RemoteAddr(),
+		}, msg); err != nil {
+			return err
+		}
+	}
 
 	n, err := c.Write(data)
 	if err != nil {

@@ -42,6 +42,7 @@ type TransportLayer struct {
 	connectionReuse bool
 	readFilter      TransportReadFilter
 	writeFilter     TransportWriteFilter
+	writeGuard      TransportWriteGuard
 
 	// dnsPreferSRV does always SRV lookup first
 	dnsPreferSRV bool
@@ -81,6 +82,14 @@ func WithTransportLayerReadFilter(f TransportReadFilter) TransportLayerOption {
 func WithTransportLayerWriteFilter(f TransportWriteFilter) TransportLayerOption {
 	return func(l *TransportLayer) {
 		l.writeFilter = f
+	}
+}
+
+// WithTransportLayerWriteGuard registers a guard called before every message
+// any transport writes. See TransportWriteGuard.
+func WithTransportLayerWriteGuard(g TransportWriteGuard) TransportLayerOption {
+	return func(l *TransportLayer) {
+		l.writeGuard = g
 	}
 }
 
@@ -148,12 +157,14 @@ func NewTransportLayer(
 			connectionReuse: l.connectionReuse,
 			readFilter:      l.readFilter,
 			writeFilter:     l.writeFilter,
+			writeGuard:      l.writeGuard,
 		},
 		TCP: &TransportTCP{
 			log:             l.log.With("caller", "Transport<TCP>"),
 			connectionReuse: l.connectionReuse,
 			readFilter:      l.readFilter,
 			writeFilter:     l.writeFilter,
+			writeGuard:      l.writeGuard,
 		},
 		TLS: &TransportTLS{
 			TransportTCP: &TransportTCP{
@@ -161,12 +172,14 @@ func NewTransportLayer(
 				connectionReuse: l.connectionReuse,
 				readFilter:      l.readFilter,
 				writeFilter:     l.writeFilter,
+				writeGuard:      l.writeGuard,
 			},
 		},
 		WS: &TransportWS{
 			log:         l.log.With("caller", "Transport<WS>"),
 			readFilter:  l.readFilter,
 			writeFilter: l.writeFilter,
+			writeGuard:  l.writeGuard,
 		},
 		// TODO. Using default dial tls, but it needs to configurable via client
 		WSS: &TransportWSS{
@@ -176,6 +189,7 @@ func NewTransportLayer(
 				DialURI:         func(host string) string { return "wss://" + host },
 				readFilter:      l.readFilter,
 				writeFilter:     l.writeFilter,
+				writeGuard:      l.writeGuard,
 			},
 		},
 	}
@@ -197,30 +211,35 @@ func (l *TransportLayer) withTransports(conf TransportsConfig) {
 		l.udp.connectionReuse = l.connectionReuse
 		l.udp.readFilter = l.readFilter
 		l.udp.writeFilter = l.writeFilter
+		l.udp.writeGuard = l.writeGuard
 	}
 	if conf.TCP != nil && l.tcp == nil {
 		l.tcp = conf.TCP
 		l.tcp.connectionReuse = l.connectionReuse
 		l.tcp.readFilter = l.readFilter
 		l.tcp.writeFilter = l.writeFilter
+		l.tcp.writeGuard = l.writeGuard
 	}
 	if conf.TLS != nil && l.tls == nil {
 		l.tls = conf.TLS
 		l.tls.connectionReuse = l.connectionReuse
 		l.tls.readFilter = l.readFilter
 		l.tls.writeFilter = l.writeFilter
+		l.tls.writeGuard = l.writeGuard
 	}
 	if conf.WS != nil && l.ws == nil {
 		l.ws = conf.WS
 		l.ws.connectionReuse = l.connectionReuse
 		l.ws.readFilter = l.readFilter
 		l.ws.writeFilter = l.writeFilter
+		l.ws.writeGuard = l.writeGuard
 	}
 	if conf.WSS != nil && l.wss == nil {
 		l.wss = conf.WSS
 		l.wss.connectionReuse = l.connectionReuse
 		l.wss.readFilter = l.readFilter
 		l.wss.writeFilter = l.writeFilter
+		l.wss.writeGuard = l.writeGuard
 	}
 }
 

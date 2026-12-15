@@ -25,6 +25,7 @@ type TransportUDP struct {
 	connectionReuse bool
 	readFilter      TransportReadFilter
 	writeFilter     TransportWriteFilter
+	writeGuard      TransportWriteGuard
 }
 
 func (t *TransportUDP) init(par *Parser) {
@@ -59,6 +60,7 @@ func (t *TransportUDP) Serve(conn net.PacketConn, handler MessageHandler) error 
 		PacketAddr:  conn.LocalAddr().String(),
 		Listener:    true,
 		writeFilter: t.writeFilter,
+		writeGuard:  t.writeGuard,
 	}
 
 	t.pool.Add(c.PacketAddr, c)
@@ -107,6 +109,7 @@ func (t *TransportUDP) createConnection(ctx context.Context, laddr Addr, raddr A
 			// 1 ref for current return , 2 ref for reader
 			refcount:    2 + TransportIdleConnection,
 			writeFilter: t.writeFilter,
+			writeGuard:  t.writeGuard,
 		}
 		t.log.Debug("New connection", "raddr", addr)
 		go t.readUDPConnection(c, addr, c.PacketAddr, handler)
@@ -245,6 +248,7 @@ type UDPConnection struct {
 	Listener   bool
 
 	writeFilter TransportWriteFilter
+	writeGuard  TransportWriteGuard
 
 	mu       sync.RWMutex
 	refcount int
@@ -354,6 +358,16 @@ func (c *UDPConnection) WriteMsg(msg Message) error {
 	}
 	if raddr.Port == 0 {
 		raddr.Port = DefaultUdpPort
+	}
+
+	if c.writeGuard != nil {
+		if err := c.writeGuard(TransportWriteProps{
+			Transport:  "udp",
+			LocalAddr:  c.PacketConn.LocalAddr(),
+			RemoteAddr: &raddr,
+		}, msg); err != nil {
+			return err
+		}
 	}
 
 	n, err = c.WriteTo(data, &raddr)

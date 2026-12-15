@@ -42,3 +42,26 @@ func newTestInvite(branch, callID string) *sip.Request {
 	inv.AppendHeader(sip.NewHeader("Call-ID", callID))
 	return inv
 }
+
+// The dialog's CANCEL carries the INVITE's retransmission picker, so its own
+// retransmissions are re-picked the same way the INVITE's were.
+func TestCancelInheritsRetransmitDestination(t *testing.T) {
+	inv := newTestInvite("z9hG4bK.repick", "cancel-repick@test")
+	inv.SetDestination("10.1.3.24:5065")
+	inv.SetRetransmitDestination(func(attempt int) string {
+		return "10.1.3.25:5065"
+	})
+
+	cancel := newCancelRequest(inv)
+	pick := cancel.RetransmitDestination()
+	if pick == nil {
+		t.Fatal("CANCEL has no retransmit destination picker")
+	}
+	if got := pick(1); got != "10.1.3.25:5065" {
+		t.Fatalf("CANCEL picker returned %q, want the INVITE picker's %q", got, "10.1.3.25:5065")
+	}
+
+	if newCancelRequest(newTestInvite("z9hG4bK.nopick", "cancel-nopick@test")).RetransmitDestination() != nil {
+		t.Fatal("CANCEL of an INVITE without a picker must have none")
+	}
+}

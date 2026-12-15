@@ -3,6 +3,7 @@ package sip
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"time"
 )
 
@@ -17,6 +18,13 @@ type ClientTx struct {
 	timer_m      *time.Timer
 
 	onRetransmission FnTxResponse
+
+	// retransmitAttempt counts the retransmissions addressed by the origin's
+	// retransmit destination picker, and retransmitTo is the last destination
+	// it picked. Both are only touched inside the FSM (resend and ack), under
+	// fsmMu.
+	retransmitAttempt int
+	retransmitTo      string
 }
 
 func NewClientTx(key string, origin *Request, conn Connection, logger *slog.Logger) *ClientTx {
@@ -190,6 +198,12 @@ func (tx *ClientTx) ack() {
 	// The ACK MUST be sent to the same address, port, and transport to which the original request was sent
 	// This is only needed for UDP
 	ack.raddr = tx.origin.raddr
+	if tx.retransmitTo != "" {
+		// The INVITE was last retransmitted to a re-picked destination
+		// (Request.SetRetransmitDestination): the ACK goes there too.
+		ack.SetDestination(tx.retransmitTo)
+		ack.raddr = Addr{}
+	}
 
 	err := tx.conn.WriteMsg(ack)
 	if err != nil {
@@ -212,12 +226,47 @@ func (tx *ClientTx) resend() {
 
 	// tx.log.Debug("resend origin request")
 
-	err := tx.conn.WriteMsg(tx.origin)
+	req, err := tx.retransmission()
+	if err == nil {
+		err = tx.conn.WriteMsg(req)
+	}
 	if err != nil {
 		tx.log.Debug("Fail to resend request", "error", err, "req", tx.origin.StartLine())
 		err := wrapTransportError(err)
 		go tx.spinFsmWithError(client_input_transport_err, err)
 	}
+}
+
+// retransmission returns the request to write for the next retransmission.
+// Without a retransmit destination picker (Request.SetRetransmitDestination),
+// or on a reliable transport, that is the origin itself. Otherwise the picker
+// is asked for this attempt's destination and the origin is written as a
+// shallow copy addressed there, with no resolved remote address, so the UDP
+// write goes to the picked destination. The origin is shared with the caller
+// and is never modified here. A picker answering "" keeps the previous
+// destination.
+func (tx *ClientTx) retransmission() (*Request, error) {
+	pick := tx.origin.retransmitDest
+	if pick == nil || IsReliable(tx.origin.Transport()) {
+		return tx.origin, nil
+	}
+
+	tx.retransmitAttempt++
+	if dest := pick(tx.retransmitAttempt); dest != "" {
+		host, _, err := ParseAddr(dest)
+		if err != nil || net.ParseIP(host) == nil {
+			return nil, fmt.Errorf("retransmit destination %q is not an ip:port", dest)
+		}
+		tx.retransmitTo = dest
+	}
+	if tx.retransmitTo == "" {
+		return tx.origin, nil
+	}
+
+	req := *tx.origin
+	req.SetDestination(tx.retransmitTo)
+	req.raddr = Addr{}
+	return &req, nil
 }
 
 func (tx *ClientTx) delete(err error) bool {

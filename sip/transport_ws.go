@@ -30,6 +30,7 @@ type TransportWS struct {
 	transport   string
 	readFilter  TransportReadFilter
 	writeFilter TransportWriteFilter
+	writeGuard  TransportWriteGuard
 
 	// ReadTimeout limits how long a WS or WSS connection may block waiting for
 	// a frame. It is copied when the connection is created. A non-positive
@@ -63,6 +64,7 @@ func (t *TransportWS) newConnection(conn net.Conn, refcount int, clientSide bool
 		writeTimeout: t.WriteTimeout,
 		refcount:     refcount,
 		writeFilter:  t.writeFilter,
+		writeGuard:   t.writeGuard,
 	}
 }
 
@@ -334,6 +336,7 @@ type WSConnection struct {
 	readTimeout  time.Duration
 	writeTimeout time.Duration
 	writeFilter  TransportWriteFilter
+	writeGuard   TransportWriteGuard
 
 	mu       sync.RWMutex
 	refcount int
@@ -490,6 +493,16 @@ func (c *WSConnection) WriteMsg(msg Message) error {
 	buf.Reset()
 	msg.StringWrite(buf)
 	data := buf.Bytes()
+
+	if c.writeGuard != nil {
+		if err := c.writeGuard(TransportWriteProps{
+			Transport:  c.transport(), // "ws" or "wss"
+			LocalAddr:  c.LocalAddr(),
+			RemoteAddr: c.RemoteAddr(),
+		}, msg); err != nil {
+			return err
+		}
+	}
 
 	n, err := c.Write(data)
 	if err != nil {

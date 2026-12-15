@@ -67,6 +67,16 @@ type TransportWriteProps struct {
 // block.
 type TransportWriteFilter func(info TransportWriteProps, data []byte)
 
+// TransportWriteGuard is called before a transport writes a message. A
+// non-nil error aborts the write: nothing is sent, the write filter is not
+// called, and WriteMsg returns that error (a client transaction then fails
+// with a transport error). info.RemoteAddr is the address the message would
+// be written to and info.LocalAddr the connection's local address.
+//
+// The guard runs inline on the write path, for requests and responses alike,
+// and must not block.
+type TransportWriteGuard func(info TransportWriteProps, msg Message) error
+
 // DefaultPort returns transport default port by network.
 func DefaultPort(transport string) int {
 	switch ASCIIToLower(transport) {

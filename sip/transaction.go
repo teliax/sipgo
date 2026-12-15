@@ -80,7 +80,9 @@ var (
 )
 
 func wrapTransportError(err error) error {
-	return fmt.Errorf("%s. %w", err.Error(), ErrTransactionTransport)
+	// Both errors stay in the chain, so a caller can tell why the transport
+	// failed (for example a TransportWriteGuard refusal) with errors.Is.
+	return fmt.Errorf("%w. %w", err, ErrTransactionTransport)
 }
 
 func wrapTimeoutError(err error) error {

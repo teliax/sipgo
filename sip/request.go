@@ -18,6 +18,10 @@ type Request struct {
 	Laddr Addr
 	// raddr is address set after resolving Via
 	raddr Addr
+
+	// retransmitDest, when set, picks the destination of each
+	// retransmission. See SetRetransmitDestination.
+	retransmitDest func(attempt int) string
 }
 
 // NewRequest creates base for building sip Request
@@ -102,6 +106,31 @@ func (req *Request) StringWrite(buffer io.StringWriter) {
 // If full clone is needed make sure body is also cloned
 func (req *Request) Clone() *Request {
 	return cloneRequest(req)
+}
+
+// SetRetransmitDestination sets a function that picks the destination of
+// each retransmission of this request by its client transaction. attempt is 1
+// for the first retransmission, 2 for the second, and so on. The function
+// must return an IP literal "ip:port" (no name resolution is done on the
+// retransmission path), or "" to keep the previous destination.
+//
+// It applies to unreliable transports (UDP) only, where a client transaction
+// retransmits. The request itself is not modified: each retransmission is a
+// copy carrying the picked destination, and the ACK the transaction sends for
+// a non-2xx final response goes to the last picked destination. The CANCEL
+// and the non-2xx ACK built from this request, and Clone, carry the same
+// function.
+//
+// Use it when any of several next hops can take the request, so a
+// retransmission does not keep going to one that stopped answering.
+func (req *Request) SetRetransmitDestination(f func(attempt int) string) {
+	req.retransmitDest = f
+}
+
+// RetransmitDestination returns the function set by SetRetransmitDestination,
+// or nil.
+func (req *Request) RetransmitDestination() func(attempt int) string {
+	return req.retransmitDest
 }
 
 func (req *Request) IsInvite() bool {
@@ -250,7 +279,7 @@ func newAckRequestNon2xx(inviteRequest *Request, inviteResponse *Response, body 
 	// header fields, those header fields MUST appear in the ACK to non-2xx response.
 	if len(inviteRequest.GetHeaders("Route")) > 0 {
 		CopyHeaders("Route", inviteRequest, ackRequest)
-	} 
+	}
 
 	maxForwardsHeader := MaxForwardsHeader(70)
 	ackRequest.AppendHeader(&maxForwardsHeader)
@@ -284,6 +313,7 @@ func newAckRequestNon2xx(inviteRequest *Request, inviteResponse *Response, body 
 	ackRequest.SetTransport(inviteRequest.Transport())
 	ackRequest.SetSource(inviteRequest.Source())
 	ackRequest.Laddr = inviteRequest.Laddr
+	ackRequest.retransmitDest = inviteRequest.retransmitDest
 	// if inviteResponse.IsSuccess() {
 	// 	// update branch, 2xx ACK is separate Tx
 	// 	viaHop := ackRequest.Via()
@@ -324,6 +354,7 @@ func newCancelRequest(requestForCancel *Request) *Request {
 	cancelReq.SetTransport(requestForCancel.Transport())
 	cancelReq.SetSource(requestForCancel.Source())
 	cancelReq.SetDestination(requestForCancel.Destination())
+	cancelReq.retransmitDest = requestForCancel.retransmitDest
 
 	return cancelReq
 }
@@ -348,6 +379,7 @@ func cloneRequest(req *Request) *Request {
 	newReq.SetDestination(req.Destination())
 	newReq.raddr = req.raddr
 	newReq.Laddr = req.Laddr
+	newReq.retransmitDest = req.retransmitDest
 
 	return newReq
 }
