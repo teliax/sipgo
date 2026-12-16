@@ -158,7 +158,9 @@ func (s *DialogClientSession) buildReq(req *sip.Request) {
 		}
 	}
 
-	if h := req.Contact(); h == nil {
+	// A CANCEL takes no Contact (RFC 3261 §9.1, Table 3): the UA default
+	// would name an address the INVITE may never have advertised.
+	if h := req.Contact(); h == nil && !req.IsCancel() {
 		req.AppendHeader(sip.HeaderClone(&s.UA.ContactHDR))
 	}
 

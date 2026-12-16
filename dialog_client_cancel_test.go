@@ -65,3 +65,34 @@ func TestCancelInheritsRetransmitDestination(t *testing.T) {
 		t.Fatal("CANCEL of an INVITE without a picker must have none")
 	}
 }
+
+// A CANCEL carries no Contact (RFC 3261 §9.1, Table 3: Contact is not
+// applicable to CANCEL). buildReq adds the UA's default Contact to in-dialog
+// requests that have none; it must not add it to a CANCEL, where it would
+// name an address the INVITE never advertised. Other requests keep it.
+func TestCancelGetsNoDefaultContact(t *testing.T) {
+	inv := newTestInvite("z9hG4bK.nocontact", "cancel-nocontact@test")
+	inv.AppendHeader(&sip.CSeqHeader{SeqNo: 1, MethodName: sip.INVITE})
+	inv.AppendHeader(&sip.ContactHeader{Address: sip.Uri{User: "warp", Host: "192.0.2.62", Port: 5060}})
+	ringing := sip.NewResponseFromRequest(inv, 180, "Ringing", nil)
+	s := &DialogClientSession{
+		Dialog: Dialog{InviteRequest: inv, InviteResponse: ringing},
+		UA:     &DialogUA{ContactHDR: sip.ContactHeader{Address: sip.Uri{User: "warp", Host: "198.51.100.68", Port: 5060}}},
+	}
+	s.lastCSeqNo.Store(1) // a live session holds the INVITE's CSeq
+
+	cancel := newCancelRequest(inv)
+	s.buildReq(cancel)
+	if c := cancel.Contact(); c != nil {
+		t.Fatalf("CANCEL carries Contact %q, want none", c.Value())
+	}
+	if cs := cancel.CSeq(); cs == nil || cs.SeqNo != 1 || cs.MethodName != sip.CANCEL {
+		t.Fatalf("CANCEL CSeq = %v, want 1 CANCEL", cs)
+	}
+
+	info := sip.NewRequest(sip.INFO, inv.Recipient)
+	s.buildReq(info)
+	if c := info.Contact(); c == nil || c.Address.Host != "198.51.100.68" {
+		t.Fatalf("INFO Contact = %v, want the UA default", c)
+	}
+}
