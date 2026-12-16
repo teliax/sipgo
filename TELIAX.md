@@ -8,7 +8,7 @@ upstream, or dropped, on its own.
 Branches:
 
 - `teliax/write-filter`: the first two commits below (WARP pinned `0309d7e`).
-- `teliax/phase-c`: all five commits below, on top of `teliax/write-filter`.
+- `teliax/phase-c`: all six commits below, on top of `teliax/write-filter`.
   WARP pins this branch from GLPI #504 phase C.
 
 Base: upstream `main` at `39ba2cf` (v1.5.0 + 2).
@@ -22,6 +22,7 @@ Base: upstream `main` at `39ba2cf` (v1.5.0 + 2).
 | `6bca674` sip: deliver responses to a client transaction in arrival order | Responses for one client transaction are handled by one worker in the order the transport read them, so a 200 read just after a 180 can no longer reach the FSM first and make it drop the 180. | Not offered yet. |
 | `69e655a` sip: write guard and retransmission destination | `TransportWriteGuard` / `WithTransportLayerWriteGuard`: a hook called before every write (requests and responses, UDP, TCP/TLS, WS/WSS) with the address that would be written to; a non-nil error aborts the write and is returned by `WriteMsg`, so a client transaction fails with a transport error. `wrapTransportError` keeps the cause in the error chain (`errors.Is` finds both it and `ErrTransactionTransport`). `Request.SetRetransmitDestination(func(attempt int) string)` / `RetransmitDestination()`: on UDP a client transaction's retransmissions go to the destination the function picks (attempt 1, 2, ...; "" keeps the previous one; must be an IP literal), written as a copy so the caller's request is untouched; the transaction's ACK to a non-2xx final follows the last pick; the CANCEL (both `sip` and the dialog's), the non-2xx ACK and `Clone` copy the function. | Not offered yet. |
 | phase C re-ACK commit (follows `69e655a`) dialog: re-pick the destination of each re-ACK | `DialogClientSession.WriteAck`: when the ACK carries a retransmit destination picker, each re-ACK of a retransmitted 2xx is a fresh copy addressed to the pick (attempt 1, 2, ...; "" keeps the previous one; a pick that is not an IP literal fails the re-ACK and ends the dialog, like a failed write). A 2xx is retransmitted because its ACK did not arrive, so the hop that ACK went to may be gone; before this every re-ACK went to the same place. | Not offered yet. |
+| `650fb9f` dialog: a CANCEL gets no default Contact | `DialogClientSession` request building no longer adds the `DialogUA`'s default Contact to a CANCEL (RFC 3261 §9.1: Contact is not applicable to CANCEL). The default can name an address the INVITE never advertised: WARP's vendor CANCELs named the vendor ingress address, not the leg's egress identity. Other requests keep the default. | Not offered yet. |
 
 The write guard and the retransmission destination are in one commit; the
 table lists them as one row. WARP's b2bua uses the guard to refuse any
